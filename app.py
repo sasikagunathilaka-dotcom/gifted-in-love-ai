@@ -12,6 +12,14 @@ HF_SPACE = os.environ.get("HF_SPACE", "fashn-ai/fashn-vton-1.5").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip() or None
 
 
+def make_client():
+    from gradio_client import Client
+    try:
+        return Client(HF_SPACE, token=HF_TOKEN)
+    except TypeError:
+        return Client(HF_SPACE, hf_token=HF_TOKEN)
+
+
 def save_data_uri_to_temp(data_uri: str, suffix: str = ".jpg") -> str:
     if "," in data_uri:
         _, b64_data = data_uri.split(",", 1)
@@ -52,6 +60,20 @@ def health():
     return jsonify({"status": "ok", "space": HF_SPACE, "token_configured": bool(HF_TOKEN)})
 
 
+@app.route("/api/debug-space")
+def debug_space():
+    try:
+        client = make_client()
+        info = client.view_api(return_format="dict")
+        return jsonify({
+            "space": HF_SPACE,
+            "named_endpoints": list(info.get("named_endpoints", {}).keys()),
+            "unnamed_endpoints": list(info.get("unnamed_endpoints", {}).keys()),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/tryon", methods=["POST"])
 def api_tryon():
     data = request.get_json(silent=True) or {}
@@ -64,52 +86,85 @@ def api_tryon():
 
     person_path = None
     garment_path = None
-    out_path = None
 
     try:
-        from gradio_client import Client, handle_file
+        from gradio_client import handle_file
 
         person_path = save_data_uri_to_temp(person_uri, ".jpg")
         garment_path = save_data_uri_to_temp(garment_uri, ".jpg")
 
-        try:
-            client = Client(HF_SPACE, token=HF_TOKEN)
-        except TypeError:
-            client = Client(HF_SPACE, hf_token=HF_TOKEN)
+        client = make_client()
+        api_info = client.view_api(return_format="dict")
+        named = api_info.get("named_endpoints", {})
+        unnamed = api_info.get("unnamed_endpoints", {})
 
-        result = None
-        last_err = None
+        # Auto-discover the try-on endpoint that accepts >= 2 image parameters
+        target_api = None
+        target_fn_idx = None
+        target_params = []
 
-        candidate_calls = [
-            lambda: client.predict(
-                person_image=handle_file(person_path),
-                garment_image=handle_file(garment_path),
-                category=category,
-                api_name="/tryon",
-            ),
-            lambda: client.predict(
-                handle_file(person_path),
-                handle_file(garment_path),
-                category,
-                api_name="/predict",
-            ),
-            lambda: client.predict(
-                handle_file(person_path),
-                handle_file(garment_path),
-                api_name="/predict",
-            ),
-        ]
+        def count_image_params(params):
+            c = 0
+            for p in params:
+                comp = (p.get("component") or "").lower()
+                ptype = (p.get("python_type", {}).get("type") or "").lower()
+                if "image" in comp or "filepath" in ptype:
+                    c += 1
+            return c
 
-        for fn in candidate_calls:
-            try:
-                result = fn()
-                if result is not None:
+        for ep_name, ep_data in named.items():
+            params = ep_data.get("parameters", [])
+            if count_image_params(params) >= 2:
+                target_api = ep_name
+                target_params = params
+                break
+
+        if not target_api:
+            for fn_idx, ep_data in unnamed.items():
+                params = ep_data.get("parameters", [])
+                if count_image_params(params) >= 2:
+                    target_fn_idx = int(fn_idx)
+                    target_params = params
                     break
-            except Exception as exc:
-                last_err = exc
 
-        if result is None:
-            raise RuntimeError(str(last_err) if last_err else "No image returned by Space.")
+        if not target_api and target_fn_idx is None:
+            raise RuntimeError(
+                f"No 2-image try-on endpoint found in {HF_SPACE}. "
+                f"Found: {list(named.keys())} / {list(unnamed.keys())}"
+            )
+
+        args = []
+        img_count = 0
+        for p in target_params:
+            p_name = (p.get("parameter_name") or p.get("label") or "").lower()
+            comp = (p.get("component") or "").lower()
+            p_type = (p.get("python_type", {}).get("type") or "").lower()
+            has_default = p.get("parameter_has_default", False)
+            default_val = p.get("parameter_default")
+
+            if "image" in comp or "filepath" in p_type:
+                if img_count == 0:
+                    args.append(handle_file(person_path))
+                else:
+                    args.append(handle_file(garment_path))
+                img_count += 1
+            elif "category" in p_name:
+                args.append(category)
+            elif has_default:
+                args.append(default_val)
+            elif "bool" in p_type:
+                args.append(True)
+            elif "int" in p_type:
+                args.append(30)
+            elif "float" in p_type:
+                args.append(1.5)
+            else:
+                args.append("")
+
+        if target_api:
+            result = client.predict(*args, api_name=target_api)
+        else:
+            result = client.predict(*args, fn_index=target_fn_idx)
 
         out_path = extract_result_path(result)
         if not out_path:
