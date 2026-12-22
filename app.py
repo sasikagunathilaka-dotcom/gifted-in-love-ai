@@ -72,33 +72,31 @@ def api_tryon():
         person_path = save_data_uri_to_temp(person_uri, ".jpg")
         garment_path = save_data_uri_to_temp(garment_uri, ".jpg")
 
-        client = Client(HF_SPACE, hf_token=HF_TOKEN)
-
-        # Inspect Space API endpoints dynamically so it works with fashn-vton-1.5 or duplicated Spaces
-        api_info = client.view_api(return_format="dict")
-        named = api_info.get("named_endpoints", {})
+        try:
+            client = Client(HF_SPACE, token=HF_TOKEN)
+        except TypeError:
+            client = Client(HF_SPACE, hf_token=HF_TOKEN)
 
         result = None
         last_err = None
 
-        # Try common VTON Space signatures cleanly
         candidate_calls = [
             lambda: client.predict(
                 person_image=handle_file(person_path),
                 garment_image=handle_file(garment_path),
                 category=category,
-                api_name="/tryon" if "/tryon" in named else next(iter(named.keys()), "/predict"),
+                api_name="/tryon",
             ),
             lambda: client.predict(
                 handle_file(person_path),
                 handle_file(garment_path),
                 category,
-                api_name=next(iter(named.keys()), "/predict"),
+                api_name="/predict",
             ),
             lambda: client.predict(
                 handle_file(person_path),
                 handle_file(garment_path),
-                api_name=next(iter(named.keys()), "/predict"),
+                api_name="/predict",
             ),
         ]
 
@@ -132,7 +130,6 @@ def api_tryon():
         return jsonify({"error": f"AI Try-On failed: {msg}"}), 500
 
     finally:
-        # Strict privacy: immediately delete all temporary customer photos
         for p in (person_path, garment_path):
             if p and os.path.exists(p):
                 try:
