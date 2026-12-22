@@ -72,7 +72,7 @@ def api_tryon():
         person_path = save_data_uri_to_temp(person_uri, ".jpg")
         garment_path = save_data_uri_to_temp(garment_uri, ".jpg")
 
-        client = Client(HF_SPACE, token=HF_TOKEN)
+        client = Client(HF_SPACE, hf_token=HF_TOKEN)
 
         # Inspect Space API endpoints dynamically so it works with fashn-vton-1.5 or duplicated Spaces
         api_info = client.view_api(return_format="dict")
